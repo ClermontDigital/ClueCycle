@@ -1,3 +1,8 @@
+## 0.5.2
+
+- **No change to the integration.** The automatic tests now keep habluetooth below version 10. Version 10
+  removed something Home Assistant's test tools patch before every test, so every test run failed.
+
 ## 0.5.1
 
 - **The dashboards' resource list is read once.** Adding the card to it now marks the list loaded, as
