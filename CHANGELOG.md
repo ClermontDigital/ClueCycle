@@ -1,3 +1,22 @@
+## 0.5.4
+
+- **Turning the sensors off now removes them.** With **Home Assistant sensors** switched off, the
+  13 entities used to stay listed to every user as unavailable, with names like "Next period", and
+  Home Assistant kept the history it had recorded for them. Switching them off now removes the
+  entities, their device, and that history. A tracker that was switched off before this update is
+  cleaned up the next time Home Assistant starts.
+- **Admins no longer see the owner's cycle settings.** The integration's options form showed the
+  owner's goal and her cycle, period and luteal lengths to any admin. It now holds only the
+  notification switches. The owner changes the rest in the card's Settings, as before, and saving
+  the admin form leaves them alone.
+- **Reminders survive a restart.** When Home Assistant starts, a dose reminder that came due in
+  the last 30 minutes and hasn't been logged is sent, and the day's cycle notification check runs
+  if its time passed while Home Assistant was down. Snoozes and the second ask after 30 minutes
+  are now kept in the tracker's storage, so a restart or a reload no longer drops them. One that
+  came due while Home Assistant was down goes out when it is back, unless it is more than 12
+  hours late.
+- A new reminder's first day defaults to today in Home Assistant's time zone, not the server's.
+
 ## 0.5.3
 
 - **No change to the integration.** The automatic tests now use Home Assistant's own test package
