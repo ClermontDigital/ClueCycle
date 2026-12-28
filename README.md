@@ -182,7 +182,8 @@ exist, so other users can't even find out that it's there.
 
 What this can't protect against: anyone with access to the Home Assistant host's files or backups
 can read the storage file. Administrators can also see that a tracker exists under
-**Devices & services**, and can change its usual lengths there, though not its data or sharing.
+**Devices & services**, and can switch its notifications to the owner on or off there. They can't
+see or change its data, its cycle settings or its sharing.
 Choose who has admin and host access accordingly.
 
 ## Notifications

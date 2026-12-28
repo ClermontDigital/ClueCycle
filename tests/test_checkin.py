@@ -1,4 +1,5 @@
 """The daily check-in, "the owner's phones" as a recipient, and the admin notification switches."""
+import pytest
 from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.clue_cycle.const import DOMAIN
@@ -67,7 +68,6 @@ async def test_admin_can_switch_on_the_owners_notifications(hass, hass_admin_use
     entry = await _setup(hass, "someone-else")
     r = await hass.config_entries.options.async_init(entry.entry_id)
     r = await hass.config_entries.options.async_configure(r["flow_id"], {
-        "goal": "track", "cycle_length": 28, "period_length": 5, "luteal_length": 14,
         "notify_phase": True, "notify_phase_time": "08:00:00", "notify_checkin": True, "notify_checkin_time": "12:00:00",
         "open_path": "/lovelace/cycle"})
     assert r["type"] == "create_entry"
@@ -76,3 +76,37 @@ async def test_admin_can_switch_on_the_owners_notifications(hass, hass_admin_use
     store = hass.data[DOMAIN][entry.entry_id]["store"]
     assert store.checkin["enabled"] and store.checkin["targets"] == ["owner"] and store.checkin["open_path"] == "/lovelace/cycle"
     assert store.notified.get("phase")   # seeded, so switching on doesn't announce the current phase
+
+
+async def test_admin_form_neither_shows_nor_changes_the_owners_cycle_settings(hass, hass_ws_client, hass_admin_user):
+    """The owner's goal and lengths are health data: the admin form has no such fields, and saving it keeps them."""
+    entry = await _setup(hass, "someone-else", sharing={"a-partner": "edit"})
+    hass.config_entries.async_update_entry(entry, options={
+        **entry.options, "goal": "track", "cycle_length": 33, "period_length": 7, "luteal_length": 11,
+        "treatment_tracking": True})
+    await hass.async_block_till_done()
+    before = dict(entry.options)
+
+    r = await hass.config_entries.options.async_init(entry.entry_id)
+    fields = {str(key): key for key in r["data_schema"].schema}
+    assert set(fields) == {"notify_phase", "notify_phase_time", "notify_checkin", "notify_checkin_time", "open_path"}
+    shown = str([(str(k), k.default() if callable(getattr(k, "default", None)) else None, k.description)
+                 for k in fields.values()])
+    for private in ("track", "33", "11"):
+        assert private not in shown
+
+    # The old form's fields are refused, not quietly accepted.
+    with pytest.raises(Exception):  # noqa: B017, PT011 - a schema error, whichever class this HA raises
+        await hass.config_entries.options.async_configure(r["flow_id"], {
+            "goal": "conceive", "cycle_length": 28, "period_length": 5, "luteal_length": 14,
+            "notify_phase": False, "notify_phase_time": "08:00:00", "notify_checkin": False,
+            "notify_checkin_time": "12:00:00"})
+
+    r = await hass.config_entries.options.async_configure(r["flow_id"], {
+        "notify_phase": True, "notify_phase_time": "07:30:00", "notify_checkin": False, "notify_checkin_time": "12:00:00"})
+    assert r["type"] == "create_entry"
+    await hass.async_block_till_done()
+    after = dict(entry.options)
+    assert after.pop("phase_notify") == {"enabled": True, "time": "07:30", "targets": ["owner"], "discreet": False}
+    assert after == before   # goal, lengths, sharing, treatment tracking: all as the owner left them
+    assert after["goal"] == "track" and after["cycle_length"] == 33 and after["luteal_length"] == 11

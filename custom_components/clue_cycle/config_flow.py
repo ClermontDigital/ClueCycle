@@ -80,8 +80,10 @@ CONF_OPEN_PATH = "open_path"
 class ClueCycleOptionsFlow(OptionsFlow):
     """Admin settings. Sharing is deliberately not here: only the owner decides that, in the card.
 
-    An admin can also switch on the owner's own notifications (cycle phase changes and the daily
+    An admin can switch on the owner's own notifications (cycle phase changes and the daily
     check-in). They only ever go to the owner's phones, so this doesn't show the admin any data.
+    The goal and the cycle, period and luteal lengths are not here either: the form would show the
+    owner's values to any admin. The owner sets them in the card.
     """
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
@@ -103,25 +105,15 @@ class ClueCycleOptionsFlow(OptionsFlow):
                     # Recipients already set were checked when they were chosen.
                     await store.async_set_checkin(checkin, set(checkin["targets"]))
                 except InvalidLog as err:
-                    return self.async_show_form(step_id="init", data_schema=self._schema(opts, phase, checkin),
+                    return self.async_show_form(step_id="init", data_schema=self._schema(phase, checkin),
                                                 errors={"base": "invalid_path"}, description_placeholders={"error": str(err)})
-            return self.async_create_entry(data={
-                **opts,
-                CONF_GOAL: user_input[CONF_GOAL],
-                CONF_CYCLE_LENGTH: int(user_input[CONF_CYCLE_LENGTH]),
-                CONF_PERIOD_LENGTH: int(user_input[CONF_PERIOD_LENGTH]),
-                CONF_LUTEAL_LENGTH: int(user_input[CONF_LUTEAL_LENGTH]),
-                CONF_PHASE_NOTIFY: phase,
-            })
-        return self.async_show_form(step_id="init", data_schema=self._schema(opts, phase, checkin))
+            # Everything else in the options (goal, lengths, sharing) is the owner's and stays as it is.
+            return self.async_create_entry(data={**opts, CONF_PHASE_NOTIFY: phase})
+        return self.async_show_form(step_id="init", data_schema=self._schema(phase, checkin))
 
     @staticmethod
-    def _schema(opts: dict[str, Any], phase: dict[str, Any], checkin: dict[str, Any]) -> vol.Schema:
+    def _schema(phase: dict[str, Any], checkin: dict[str, Any]) -> vol.Schema:
         return vol.Schema({
-            vol.Required(CONF_GOAL, default=opts.get(CONF_GOAL, "conceive")): _goal(),
-            vol.Required(CONF_CYCLE_LENGTH, default=opts.get(CONF_CYCLE_LENGTH, DEFAULT_CYCLE_LENGTH)): _number(15, 60),
-            vol.Required(CONF_PERIOD_LENGTH, default=opts.get(CONF_PERIOD_LENGTH, DEFAULT_PERIOD_LENGTH)): _number(1, 15),
-            vol.Required(CONF_LUTEAL_LENGTH, default=opts.get(CONF_LUTEAL_LENGTH, DEFAULT_LUTEAL_LENGTH)): _number(8, 20),
             vol.Required(CONF_NOTIFY_PHASE, default=bool(phase.get("enabled"))): bool,
             vol.Required(CONF_NOTIFY_PHASE_TIME, default=f"{phase.get('time', '08:00')}:00"): selector.TimeSelector(),
             vol.Required(CONF_NOTIFY_CHECKIN, default=bool(checkin.get("enabled"))): bool,
