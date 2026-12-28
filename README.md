@@ -172,7 +172,8 @@ Cycle data is personal, so Clue Cycle is careful about who can see it:
   further or change the cycle settings.
 - **Sensors are off by default.** Home Assistant entities are visible to every user, and their
   state is kept in history, so they are opt-in. When the owner turns them on, the tracker adds the
-  entities listed below.
+  entities listed below. When the owner turns them off again, the entities are removed and so is
+  the history Home Assistant recorded for them.
 - **Storage.** Data is kept in Home Assistant's `.storage/clue_cycle.<entry_id>` and is included
   in your Home Assistant backups. Deleting the tracker deletes its data.
 

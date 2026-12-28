@@ -3,7 +3,8 @@
   "name": "Clue Cycle",
   "after_dependencies": [
     "frontend",
-    "lovelace"
+    "lovelace",
+    "recorder"
   ],
   "codeowners": [
     "@ClermontDigital"

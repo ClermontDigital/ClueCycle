@@ -13,6 +13,8 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.event import async_track_time_change
 from homeassistant.helpers.typing import ConfigType
@@ -55,11 +57,36 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     if expose:
         await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    else:
+        await _async_remove_entities(hass, entry)
     try:
         await _async_setup_frontend(hass)
     except Exception:  # noqa: BLE001 - the tracker works without the card being auto-registered
         _LOGGER.warning("Clue Cycle: card setup failed", exc_info=True)
     return True
+
+
+async def _async_remove_entities(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """With the sensors off, nothing of them stays behind: not their names, and not their history.
+
+    Runs at every setup with the sensors off, so it covers both the owner turning them off (which
+    reloads the tracker) and a tracker that was turned off before this clean-up existed.
+    """
+    ent_reg = er.async_get(hass)
+    entity_ids = [e.entity_id for e in er.async_entries_for_config_entry(ent_reg, entry.entry_id)]
+    for entity_id in entity_ids:
+        ent_reg.async_remove(entity_id)
+    dev_reg = dr.async_get(hass)
+    for device in dr.async_entries_for_config_entry(dev_reg, entry.entry_id):
+        if not er.async_entries_for_device(ent_reg, device.id, include_disabled_entities=True):
+            dev_reg.async_update_device(device.id, remove_config_entry_id=entry.entry_id)
+    if not entity_ids or not hass.services.has_service("recorder", "purge_entities"):
+        return
+    try:
+        await hass.services.async_call(
+            "recorder", "purge_entities", {"entity_id": entity_ids, "keep_days": 0}, blocking=True)
+    except Exception:  # noqa: BLE001 - the tracker still starts; the entities themselves are gone
+        _LOGGER.warning("Clue Cycle: couldn't remove the sensors' history from the recorder", exc_info=True)
 
 
 async def _async_options_updated(hass: HomeAssistant, entry: ConfigEntry) -> None:

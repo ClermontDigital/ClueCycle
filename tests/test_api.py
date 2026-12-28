@@ -8,6 +8,7 @@ from custom_components.clue_cycle.access import CONF_EXPOSE, CONF_OWNER, CONF_SH
 from custom_components.clue_cycle.const import DOMAIN
 from homeassistant.core import HomeAssistant
 from homeassistant.setup import async_setup_component
+from homeassistant.util import dt as dt_util
 
 
 async def _setup(hass: HomeAssistant, owner: str, sharing=None, expose=False) -> MockConfigEntry:
@@ -198,3 +199,81 @@ async def test_the_resource_list_is_loaded_once(hass, hass_ws_client, hass_admin
     r = await _ws(client, type="lovelace/resources")
     assert [i["url"] for i in r["result"] if i["url"].startswith("/clue_cycle/")] != []
     assert len(loads) == 1
+
+
+async def test_turning_sensors_off_removes_them_and_their_history(recorder_mock, hass, hass_ws_client, hass_admin_user):
+    """Entities are listed to every user and their states are kept, so switching off leaves nothing behind."""
+    from homeassistant.components.recorder import get_instance, history
+    from homeassistant.helpers import device_registry as dr, entity_registry as er
+    from pytest_homeassistant.components.recorder.common import async_wait_recording_done
+
+    entry = await _setup(hass, hass_admin_user.id, expose=True)
+    ent_reg, dev_reg = er.async_get(hass), dr.async_get(hass)
+    ids = [e.entity_id for e in er.async_entries_for_config_entry(ent_reg, entry.entry_id)]
+    assert len(ids) == 13 and "sensor.alex_cycle_next_period" in ids
+    assert dr.async_entries_for_config_entry(dev_reg, entry.entry_id)
+    hass.states.async_set("sensor.unrelated", "1")
+    await async_wait_recording_done(hass)
+
+    def _recorded() -> dict:
+        return history.get_significant_states(hass, dt_util.utcnow() - timedelta(days=1), None, ids + ["sensor.unrelated"])
+
+    before = await get_instance(hass).async_add_executor_job(_recorded)
+    assert set(ids) <= set(before)
+
+    client = await hass_ws_client(hass)
+    r = await _ws(client, type=f"{DOMAIN}/sharing_set", entry_id=entry.entry_id, expose_entities=False)
+    assert r["success"] and r["result"]["expose_entities"] is False
+    await hass.async_block_till_done()
+    await async_wait_recording_done(hass)
+
+    assert er.async_entries_for_config_entry(ent_reg, entry.entry_id) == []
+    assert dr.async_entries_for_config_entry(dev_reg, entry.entry_id) == []
+    assert not [s for s in hass.states.async_entity_ids() if "alex" in s]
+    after = await get_instance(hass).async_add_executor_job(_recorded)
+    assert list(after) == ["sensor.unrelated"]   # only the tracker's own history went
+    assert entry.state.name == "LOADED"          # the tracker itself carries on
+
+
+async def test_leftovers_of_a_tracker_already_switched_off_are_removed_at_setup(hass, hass_admin_user):
+    """A tracker whose sensors were turned off before 0.5.4 still has them listed, as unavailable."""
+    from homeassistant.helpers import device_registry as dr, entity_registry as er
+    from pytest_homeassistant.common import async_mock_service
+
+    entry = MockConfigEntry(
+        domain=DOMAIN, title="Alex", unique_id=hass_admin_user.id, data={"name": "Alex", CONF_OWNER: hass_admin_user.id},
+        options={"goal": "track", CONF_SHARING: {}, CONF_EXPOSE: False})
+    entry.add_to_hass(hass)
+    ent_reg, dev_reg = er.async_get(hass), dr.async_get(hass)
+    device = dev_reg.async_get_or_create(config_entry_id=entry.entry_id, identifiers={(DOMAIN, entry.entry_id)}, name="Alex cycle")
+    for domain, key in (("sensor", "next_period"), ("binary_sensor", "on_period"), ("calendar", "calendar")):
+        ent_reg.async_get_or_create(domain, DOMAIN, f"{entry.entry_id}_{key}", config_entry=entry, device_id=device.id,
+                                    suggested_object_id=f"alex_cycle_{key}")
+    other = ent_reg.async_get_or_create("sensor", "other", "kept")
+    purges = async_mock_service(hass, "recorder", "purge_entities")
+
+    assert await async_setup_component(hass, "http", {})
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    assert er.async_entries_for_config_entry(ent_reg, entry.entry_id) == []
+    assert dev_reg.async_get(device.id) is None
+    assert ent_reg.async_get(other.entity_id)
+    assert len(purges) == 1 and purges[0].data["keep_days"] == 0
+    assert sorted(purges[0].data["entity_id"]) == [
+        "binary_sensor.alex_cycle_on_period", "calendar.alex_cycle_calendar", "sensor.alex_cycle_next_period"]
+    # Nothing left: the next start has nothing to do.
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert len(purges) == 1
+
+
+async def test_sensors_off_without_a_recorder_still_cleans_up(hass, hass_ws_client, hass_admin_user):
+    from homeassistant.helpers import entity_registry as er
+
+    entry = await _setup(hass, hass_admin_user.id, expose=True)
+    client = await hass_ws_client(hass)
+    await _ws(client, type=f"{DOMAIN}/sharing_set", entry_id=entry.entry_id, expose_entities=False)
+    await hass.async_block_till_done()
+    assert er.async_entries_for_config_entry(er.async_get(hass), entry.entry_id) == []
+    assert entry.state.name == "LOADED"
