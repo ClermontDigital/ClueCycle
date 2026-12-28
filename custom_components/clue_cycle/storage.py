@@ -9,6 +9,7 @@ from typing import Any
 
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.storage import Store
+from homeassistant.util import dt as dt_util
 
 from . import treatment as tx
 from .categories import CATEGORY_BY_ID, FLOW_LEVELS, SPOTTING, is_single, option_ids
@@ -41,6 +42,8 @@ class CycleStore:
         self.notified: dict[str, Any] = {}           # the last phase a notification went out for
         self.layout: dict[str, list[str]] = {}       # Track tab: category order and hidden categories
         self.checkin: dict[str, Any] = {}            # the daily "How do you feel today?" reminder
+        self.pending: list[dict[str, Any]] = []      # snoozes and follow-ups still to go out, kept over a restart
+        self.sent: dict[str, str] = {}               # reminder id -> the last dose time it went out for
 
     async def async_load(self) -> None:
         data = await self._store.async_load() or {}
@@ -52,11 +55,19 @@ class CycleStore:
         self.notified = data.get("notified") or {}
         self.layout = data.get("layout") or {}
         self.checkin = data.get("checkin") or {}
+        self.pending = data.get("pending") or []
+        self.sent = data.get("sent") or {}
 
     async def _save(self) -> None:
         await self._store.async_save({"days": self.days, "tags": self.tags, "treatments": self.treatments,
                                       "meds": self.meds, "schedules": self.schedules, "notified": self.notified,
-                                      "layout": self.layout, "checkin": self.checkin})
+                                      "layout": self.layout, "checkin": self.checkin, "pending": self.pending,
+                                      "sent": self.sent})
+
+    async def async_save(self) -> None:
+        """Write what's in memory now (for the reminders' own bookkeeping, changed without a wait)."""
+        async with self._lock:
+            await self._save()
 
     async def async_set_layout(self, order: list[str], hidden: list[str]) -> dict[str, list[str]]:
         """Save the Track tab's category order and hidden categories (shared by everyone who logs)."""
@@ -94,8 +105,25 @@ class CycleStore:
 
     async def async_set_notified(self, phase: str | None, day: str) -> None:
         async with self._lock:
-            self.notified = {"phase": phase, "date": day}
+            self.notified = {"phase": phase, "date": day, "checked": day}
             await self._save()
+
+    async def async_set_phase_checked(self, day: str) -> None:
+        """The daily phase check ran on this day, whether or not the phase had changed."""
+        async with self._lock:
+            self.notified = {**self.notified, "checked": day}
+            await self._save()
+
+    def set_pending(self, schedule_id: str, day: str, at: str, only_if_not_logged: bool) -> None:
+        """Remember a snooze or follow-up (one per reminder and day). Save with async_save."""
+        self.drop_pending(schedule_id, day)
+        self.pending.append({"schedule": schedule_id, "day": day, "at": at, "only_if_not_logged": only_if_not_logged})
+
+    def drop_pending(self, schedule_id: str, day: str) -> bool:
+        kept = [p for p in self.pending if (p.get("schedule"), p.get("day")) != (schedule_id, day)]
+        changed = len(kept) != len(self.pending)
+        self.pending = kept
+        return changed
 
     def catalogue(self) -> dict[str, dict[str, Any]]:
         return tx.catalogue(self.meds)
@@ -426,7 +454,7 @@ class CycleStore:
         if set(targets) - allowed_targets - {"owner"}:
             raise InvalidLog("you can only remind the phones of people who can see this tracker")
         dose = self._clean_dose({"med": data["med"], "dose": data.get("dose"), "unit": data.get("unit")})
-        start = self._date(data.get("start"), "start") or date.today().isoformat()
+        start = self._date(data.get("start"), "start") or dt_util.now().date().isoformat()
         end = self._date(data.get("end"), "end")
         if end and end < start:
             raise InvalidLog("the last day can't be before the first")
@@ -458,6 +486,8 @@ class CycleStore:
     async def async_remove_schedule(self, schedule_id: str) -> None:
         async with self._lock:
             self.schedules = [s for s in self.schedules if s["id"] != schedule_id]
+            self.pending = [p for p in self.pending if p.get("schedule") != schedule_id]
+            self.sent.pop(schedule_id, None)
             await self._save()
 
     async def async_clear(self) -> None:
@@ -467,4 +497,6 @@ class CycleStore:
             self.treatments = []
             self.meds = []
             self.schedules = []
+            self.pending = []
+            self.sent = {}
             await self._save()

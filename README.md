@@ -239,7 +239,10 @@ Turn this on in **Settings → Fertility treatment** (owner). It adds a **Treatm
 - **Dose reminders.** A reminder has a medicine, dose, time, first and last day, and phones. At
   the dose time the phones get a notification with **Done** and **Snooze 15 min** buttons. Done logs
   the dose. If nothing has been logged after 30 minutes, it asks once more. A dose you've already
-  logged doesn't trigger the reminder. Partners who give the injections can be added if the tracker
+  logged doesn't trigger the reminder. A restart of Home Assistant doesn't lose them: a dose that
+  came due in the last 30 minutes is sent once Home Assistant is back, and a snooze or second ask
+  that was still waiting goes out at its time (or straight away if that has passed, up to 12 hours
+  late). The day's cycle notification is caught up the same way. Partners who give the injections can be added if the tracker
   is shared with them. **Discreet** shows only "Time for your 19:00 dose".
 - **Summary for your clinic.** Each treatment cycle shows its dates, each medicine's days and total
   dose, the procedures and the results. Use **Copy** or **Print or PDF**.

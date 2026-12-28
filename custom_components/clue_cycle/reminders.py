@@ -6,6 +6,10 @@ Done logs the dose on that day, Snooze asks again in 15 minutes, and if nothing 
 30 minutes after the reminder it asks once more. Notifications only go to the Home Assistant
 companion apps of people who can see the tracker.
 
+A restart doesn't lose them: snoozes and follow-ups still to go out are kept in the tracker's
+storage, and once Home Assistant has started, a dose that came due in the last 30 minutes and the
+day's phase check are caught up if they were missed while it was down.
+
 The daily check-in ("How do you feel today?", like Clue's own reminder) goes out at a set time, and by
 default only if nothing has been logged that day yet. Tapping it opens the tracker on the Track tab.
 
@@ -16,7 +20,7 @@ headline goes out as the notification.
 from __future__ import annotations
 
 import logging
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
 from functools import partial
 from typing import Any
 
@@ -24,6 +28,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import CALLBACK_TYPE, Event, HomeAssistant, callback
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.event import async_call_later, async_track_time_change
+from homeassistant.helpers.start import async_at_started
 from homeassistant.util import dt as dt_util
 from homeassistant.util import slugify
 
@@ -38,6 +43,9 @@ ACTION_PREFIX = "CLUECYCLE"
 ACTION_EVENT = "mobile_app_notification_action"
 SNOOZE = timedelta(minutes=15)
 FOLLOW_UP = timedelta(minutes=30)
+# A snooze or follow-up that came due while Home Assistant was down still goes out after a restart,
+# unless it is this late by then.
+STALE = timedelta(hours=12)
 DEFAULT_PHASE_TIME = "08:00"
 # Phases that don't get a notification: a logged period is something she already knows about.
 QUIET_PHASES = {"unknown", "period", "ended"}
@@ -123,11 +131,56 @@ class Reminders:
         self._timers: list[CALLBACK_TYPE] = []
         self._pending: dict[tuple[str, str], CALLBACK_TYPE] = {}
         self._unsub_event: CALLBACK_TYPE | None = None
+        self._unsub_started: CALLBACK_TYPE | None = None
 
     @callback
     def async_start(self) -> None:
         self._unsub_event = self.hass.bus.async_listen(ACTION_EVENT, self._on_action)
         self.async_reschedule()
+        # Not before Home Assistant has started: the phones' notify services may not exist yet.
+        self._unsub_started = async_at_started(self.hass, self._catch_up)
+
+    # After a restart ------------------------------------------------------------------------------
+
+    async def _catch_up(self, _hass: HomeAssistant) -> None:
+        """Pick up what a restart (or a reload) interrupted or missed."""
+        try:
+            now = dt_util.now()
+            self._restore_pending(now)
+            for s in list(self.store.schedules):
+                for day in (now.date(), now.date() - timedelta(days=1)):   # yesterday: a dose just before midnight
+                    hour, minute = map(int, s["time"].split(":"))
+                    due = datetime.combine(day, time(hour, minute), tzinfo=now.tzinfo)
+                    if now - FOLLOW_UP < due <= now:
+                        await self._remind(s, day)
+            cfg = self.phase_settings()
+            if cfg["enabled"] and self.store.notified.get("checked") != now.date().isoformat():
+                hour, minute = map(int, cfg["time"].split(":"))
+                if now >= datetime.combine(now.date(), time(hour, minute), tzinfo=now.tzinfo):
+                    await self._phase_check(now)
+        except Exception:  # noqa: BLE001 - the reminders booked for later still run
+            _LOGGER.warning("Clue Cycle: couldn't catch up on reminders after the restart", exc_info=True)
+
+    def _restore_pending(self, now: datetime) -> None:
+        """Book the snoozes and follow-ups that were waiting; ones already due go out straight away."""
+        changed = False
+        for item in list(self.store.pending):
+            try:
+                day = date.fromisoformat(item["day"])
+                at = dt_util.parse_datetime(item["at"])
+                schedule_id = item["schedule"]
+            except (KeyError, TypeError, ValueError):
+                at = None
+            if at is None or not self._schedule(schedule_id) or now - at > STALE:
+                self.store.pending.remove(item)
+                changed = True
+            elif (schedule_id, day.isoformat()) not in self._pending:
+                self._arm(schedule_id, day, max(at - now, timedelta(0)), bool(item.get("only_if_not_logged")))
+        if changed:
+            self._persist()
+
+    def _persist(self) -> None:
+        self.hass.async_create_task(self.store.async_save())
 
     # Phase notifications -------------------------------------------------------------------------
 
@@ -159,6 +212,8 @@ class Reminders:
         today = dt_util.as_local(now).date()
         phase, status = self.current_phase(today)
         if phase == self.store.notified.get("phase"):
+            if self.store.notified.get("checked") != today.isoformat():
+                await self.store.async_set_phase_checked(today.isoformat())
             return
         await self.store.async_set_notified(phase, today.isoformat())
         if phase in QUIET_PHASES:
@@ -216,10 +271,13 @@ class Reminders:
         self._timers.clear()
         for unsub in self._pending.values():
             unsub()
-        self._pending.clear()
+        self._pending.clear()   # they stay in the store, and are booked again at the next start
         if self._unsub_event:
             self._unsub_event()
             self._unsub_event = None
+        if self._unsub_started:
+            self._unsub_started()
+            self._unsub_started = None
 
     @callback
     def async_reschedule(self) -> None:
@@ -246,22 +304,41 @@ class Reminders:
     async def _due(self, schedule_id: str, now: datetime) -> None:
         s = self._schedule(schedule_id)
         day = dt_util.as_local(now).date()
-        if not s or not s.get("enabled") or not _runs_on(s, day):
+        if s:
+            await self._remind(s, day)
+
+    async def _remind(self, s: dict[str, Any], day: date) -> None:
+        """Send the day's reminder for this dose time, once."""
+        if not s.get("enabled") or not _runs_on(s, day):
             return
         if self.store.dose_logged(day.isoformat(), s["med"]):
             return  # already taken early and logged
+        stamp = f"{day.isoformat()}T{s['time']}"
+        if self.store.sent.get(s["id"]) == stamp:
+            return  # already went out (the catch-up after a restart and the clock can both get here)
+        self.store.sent[s["id"]] = stamp
         await self.async_send(s, day)
         if s.get("follow_up"):
             self._later(s, day, FOLLOW_UP, only_if_not_logged=True)
+        else:
+            self._persist()
 
     def _later(self, s: dict[str, Any], day: date, delay: timedelta, only_if_not_logged: bool = False) -> None:
-        key = (s["id"], day.isoformat())
+        """Ask again after a while, and keep that in the store so a restart doesn't drop it."""
+        self.store.set_pending(s["id"], day.isoformat(), (dt_util.utcnow() + delay).isoformat(), only_if_not_logged)
+        self._persist()
+        self._arm(s["id"], day, delay, only_if_not_logged)
+
+    def _arm(self, schedule_id: str, day: date, delay: timedelta, only_if_not_logged: bool) -> None:
+        key = (schedule_id, day.isoformat())
         if old := self._pending.pop(key, None):
             old()
 
         async def _again(_now: datetime) -> None:
             self._pending.pop(key, None)
-            current = self._schedule(s["id"])
+            if self.store.drop_pending(*key):
+                self._persist()
+            current = self._schedule(schedule_id)
             if not current or (only_if_not_logged and self.store.dose_logged(day.isoformat(), current["med"])):
                 return
             await self.async_send(current, day, again=True)
@@ -328,6 +405,8 @@ class Reminders:
     async def _done(self, s: dict[str, Any], day: date, user_id: str | None) -> None:
         if old := self._pending.pop((s["id"], day.isoformat()), None):
             old()
+        if self.store.drop_pending(s["id"], day.isoformat()):
+            self._persist()
         if not self.store.dose_logged(day.isoformat(), s["med"]):
             now = dt_util.now()
             await self.store.async_add_dose(day.isoformat(), {
