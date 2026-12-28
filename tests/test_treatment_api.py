@@ -1,7 +1,7 @@
 """Treatment logging, dose reminders and phase notifications over the API."""
 from datetime import timedelta
 
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.clue_cycle.const import DOMAIN
 from homeassistant.core import Context, HomeAssistant, ServiceCall

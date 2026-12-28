@@ -2,7 +2,7 @@
 from datetime import date, timedelta
 
 import pytest
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.clue_cycle.access import CONF_EXPOSE, CONF_OWNER, CONF_SHARING
 from custom_components.clue_cycle.const import DOMAIN

@@ -1,5 +1,5 @@
 """The daily check-in, "the owner's phones" as a recipient, and the admin notification switches."""
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.clue_cycle.const import DOMAIN
 from homeassistant.core import HomeAssistant, ServiceCall
